@@ -110,7 +110,7 @@ def collect_detailed_workbooks(output_root_dir: str) -> List[Path]:
 
     candidates = []
     for path in root.rglob("All_Products_Full_1h_30min_*.xlsx"):
-        if DETAILED_FILE_RE.match(path.name):
+        if DETAILED_FILE_RE.match(path.name) and not path.parent.name.startswith(".pending-"):
             candidates.append(path)
 
     return sorted(set(candidates), key=source_sort_key)

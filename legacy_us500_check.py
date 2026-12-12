@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-一键跑完主程序（按你的原逻辑串联）：
+旧版 US500 单品种检查，仅供手动测试。定时任务请使用 all.py。
 Step 1) IG 抓取全量数据（1h + 30Min，全量不筛选不去重，标注Resolution，索引转伦敦时间）
 Step 2) 更新模板日期（8个sheet：05/07/15/20时 + 05/07/15/20变化率）
 Step 3) 从全量数据筛选出模板需要的时间点（1h: 05/07/15/19/20；30Min: 18:00/18:30）
@@ -11,7 +11,6 @@ Step 5) （可选）Gmail 发送附件（支持多收件人）
 """
 
 import os
-import sys
 import warnings
 import logging
 from datetime import datetime, timedelta
@@ -37,36 +36,20 @@ from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from email.mime.application import MIMEApplication
 from config import get_gmail_config, get_ig_account
-from cumulative_runs import (
-    configure_price_requests,
-    fetch_prices_with_audit,
-    find_previous_complete_run,
-    get_incremental_historical_prices,
-    get_run_output_directory,
-    prepare_updated_template,
-    save_fetch_audit,
-)
 
 
 # =============================================================================
 # 0) 全局开关 & 路径配置（你按需改这里就行）
 # =============================================================================
 
-# 服务器根目录
-BASE_DIR = "/igcom"
-
-# 运行输出目录：抓取数据、更新模板、最终结果都放这里
-OUTPUT_ROOT_DIR = os.path.join(BASE_DIR, "outputs")
-RUN_DATE = datetime.now(pytz.timezone("Asia/Shanghai")).strftime("%Y%m%d")
-
-# 模板原文件（未改日期，保留在 /igcom 根目录）
-TEMPLATE_FILE = os.path.join(BASE_DIR, "IG变化率表格(英区).xlsx")
+# 模板原文件（未改日期）
+TEMPLATE_FILE = '/igcom/IG变化率表格(英区).xlsx'
 
 # Step2 输出：日期已更新的模板
-UPDATED_TEMPLATE_FILE_NAME = f"IG变化率_模版更新_{RUN_DATE}.xlsx"
+UPDATED_TEMPLATE_FILE = '/igcom/IG变化率表格_已更新.xlsx'
 
 # Step4 输出：最终填好数据的表
-FILLED_OUTPUT_FILE_NAME = f"IG变化率_{RUN_DATE}.xlsx"
+FILLED_OUTPUT_FILE = '/igcom/IG变化率表格_已填好_05_07_15_20时.xlsx'
 
 # Step3 输出：筛选后的历史数据Excel（会自动放到抓取输出目录里）
 FILTERED_DATA_EXCEL_NAME = "All_Products_Full_1h_30min_filtered.xlsx"
@@ -100,7 +83,8 @@ FILTER_1H_HOURS = {5, 7, 15, 19, 20}
 FILTER_30MIN_TIMES = {"18:00", "18:30"}
 
 # （可选）是否发送邮件
-SEND_EMAIL = True
+# SEND_EMAIL = True
+SEND_EMAIL = False
 
 # Gmail recipients are loaded from GMAIL_RECIPIENTS when SEND_EMAIL is enabled.
 
@@ -130,7 +114,7 @@ TZ_UTC = pytz.UTC
 # =============================================================================
 
 # IG账户配置：默认使用当前脚本对应的账号，可用 IG_PROFILE 覆盖。
-DEFAULT_IG_PROFILE = "ACCOUNT3"
+DEFAULT_IG_PROFILE = "ACCOUNT4"
 _ig_account = get_ig_account(DEFAULT_IG_PROFILE)
 
 
@@ -212,42 +196,38 @@ def safe_sheet_name(name: str) -> str:
 #     df = df.drop(columns=[c for c in drop_cols if c in df.columns], errors="ignore")
 #     return df
 
+
+
 # def safe_mid_prices(prices, version):
 #     """
-#     终极清洗站：应对 IG API 东八区账号双重减时 Bug！
-#     直接废弃有毒的 snapshotTimeUTC，强制使用 snapshotTime。
+#     夏令时破局版：认清 IG Europe 返回法兰克福时间 (UTC+2) 的现实，
+#     先盖上德国戳，再转伦敦戳。
 #     """
 #     if len(prices) == 0:
 #         raise Exception("Historical price data not found")
-
 #     df = json_normalize(prices)
-
-#     # 1. 无视 IG 官方的 Bug 字段，强制统一使用 snapshotTime
+#     # 直接使用带有规律的 snapshotTime，无视那个被乱减 8 小时的有毒 UTC 列
 #     if "snapshotTime" not in df.columns:
 #         if "snapshotTimeUTC" in df.columns:
-#             df["snapshotTime"] = df["snapshotTimeUTC"]  # 极端保底
-            
+#             df["snapshotTime"] = df["snapshotTimeUTC"]    
 #     df = df.set_index("snapshotTime")
-    
-#     # 直接丢弃那个被错误减去 8 小时的有毒列
 #     df = df.drop(columns=["snapshotTimeUTC"], errors="ignore")
-
-#     # 2. 时间格式化：此时的时间实际上是正确的 UTC 时间
 #     df.index = pd.to_datetime(df.index)
-    
-#     # 盖上 UTC 时区戳
+#     # ================= 核心修复 =================
+#     # 既然它吐出来的是法兰克福时间，我们就实事求是，给它盖上德国（欧洲/柏林）的时区戳
 #     if df.index.tz is None:
-#         df.index = df.index.tz_localize(TZ_UTC)
-        
-#     # 3. 转换为伦敦时间（重要：这样写能自动适应英国 3月底的夏令时切换）
+#         import pytz
+#         TZ_GERMANY = pytz.timezone("Europe/Berlin")
+#         df.index = df.index.tz_localize(TZ_GERMANY)
+#     # 接着，从德国时间转换为伦敦时间。
+#     # pytz 非常聪明，它知道现在德国是 UTC+2，伦敦是 UTC+1，会自动减去 1 个小时！
+#     # 于是 18:00 就会被精准还原成 17:00！
 #     df.index = df.index.tz_convert(TZ_LONDON).tz_localize(None)
-
+#     # ============================================
 #     # 命名列名，准备写表
 #     df.index.name = "DateTime (London)"
-    
-#     # 4. 计算中间价
+#     # 计算中间价
 #     df["Close"] = df[["closePrice.bid", "closePrice.ask"]].mean(axis=1)
-
 #     # 丢弃多余的列
 #     drop_cols = [
 #         "openPrice.lastTraded", "closePrice.lastTraded", "highPrice.lastTraded", "lowPrice.lastTraded",
@@ -255,10 +235,9 @@ def safe_sheet_name(name: str) -> str:
 #         "highPrice.bid", "highPrice.ask", "lowPrice.bid", "lowPrice.ask", "lastTradedVolume",
 #     ]
 #     df = df.drop(columns=[c for c in drop_cols if c in df.columns], errors="ignore")
-    
 #     return df
-
-def safe_mid_prices(prices, version, account_timezone=None):
+    
+def safe_mid_prices(prices, version):
     """
     全方位时区诊断探针版
     """
@@ -292,11 +271,7 @@ def safe_mid_prices(prices, version, account_timezone=None):
         df = df.set_index("snapshotTime")
         df.index = pd.to_datetime(df.index)
         if df.index.tz is None:
-            if account_timezone is None:
-                raise ValueError("snapshotTime requires the account timezone when snapshotTimeUTC is missing")
-            df.index = df.index.tz_localize(account_timezone)
-    else:
-        raise ValueError("Historical prices have no timestamp field")
+            df.index = df.index.tz_localize(TZ_UTC)
 
     # 统一尝试转换为伦敦时间
     import pytz
@@ -306,8 +281,7 @@ def safe_mid_prices(prices, version, account_timezone=None):
     df.index.name = "DateTime (London)"
     
     # 计算中间价
-    df["Close"] = df[["closePrice.bid", "closePrice.ask"]].apply(
-        pd.to_numeric, errors="coerce").mean(axis=1, skipna=False)
+    df["Close"] = df[["closePrice.bid", "closePrice.ask"]].mean(axis=1)
 
     # 丢弃多余的列
     drop_cols = [
@@ -318,13 +292,23 @@ def safe_mid_prices(prices, version, account_timezone=None):
     df = df.drop(columns=[c for c in drop_cols if c in df.columns], errors="ignore")
     
     return df
-    
-
 
 def fetch_data_by_resolution(ig_service, epic: str, resolution: str, start_date_str: str, end_date_str: str) -> pd.DataFrame:
     """按指定粒度抓取单个产品数据，并标注粒度（你的原逻辑）"""
-    return fetch_prices_with_audit(
-        ig_service, epic, resolution, start_date_str, end_date_str, safe_mid_prices, logger)
+    try:
+        response = ig_service.fetch_historical_prices_by_epic(
+            epic=epic,
+            resolution=resolution,
+            start_date=start_date_str,
+            end_date=end_date_str,
+            format=safe_mid_prices,
+        )
+        df = response["prices"]
+        df["Resolution"] = resolution
+        return df
+    except Exception as e:
+        logger.warning(f"Failed to fetch {resolution} data for {epic}: {str(e)}")
+        return pd.DataFrame()
 
 
 def get_multiple_historical_prices_full(
@@ -338,7 +322,7 @@ def get_multiple_historical_prices_full(
     """
     原逻辑保留，修改点：
     1. start_date = 北京时间end_date - N天（已修改：不写死2，用传入的days）
-    2. 登录后按账号 timezoneOffset 转换 API 请求时间
+    2. 直接传北京时间字符串给IG API（ISO8601格式）
     3. 全量1h+30Min、不过滤、标注Resolution、索引转伦敦时间不变
     """
     retryer = Retrying(wait=wait_exponential(), retry=retry_if_exception_type(ApiExceededException))
@@ -372,6 +356,10 @@ def get_multiple_historical_prices_full(
         else:
             start_date = start_date.astimezone(TZ_BEIJING)
 
+    # ========== 直接传北京时间字符串给API（ISO8601格式） ==========
+    start_date_str = start_date.strftime("%Y-%m-%dT%H:%M:%S")
+    end_date_str = end_date.strftime("%Y-%m-%dT%H:%M:%S")
+
     # 北京时间转伦敦时间/UTC（仅用于日志打印）
     start_date_london = start_date.astimezone(TZ_LONDON)
     end_date_london = end_date.astimezone(TZ_LONDON)
@@ -383,6 +371,7 @@ def get_multiple_historical_prices_full(
     print(f"📅 抓取范围（北京时间）: {start_date.strftime('%Y-%m-%d %H:%M:%S')} 至 {end_date.strftime('%Y-%m-%d %H:%M:%S')}")
     print(f"📅 Date Range (London): {start_date_london.strftime('%Y-%m-%d %H:%M:%S')} to {end_date_london.strftime('%Y-%m-%d %H:%M:%S')}")
     print(f"📅 Date Range (UTC)   : {start_date_utc.strftime('%Y-%m-%d %H:%M:%S')} to {end_date_utc.strftime('%Y-%m-%d %H:%M:%S')}")
+    print(f"📤 API传入时间（北京时间）: start={start_date_str}, end={end_date_str}")
     print(f"📊 Total Products: {len(epic_list)}")
     print("======================================\n")
 
@@ -390,13 +379,11 @@ def get_multiple_historical_prices_full(
     combined_excel_path_abs = None
 
     try:
-        session = ig_service.create_session()
+        ig_service.create_session()
         print("✅ IG Session Created Successfully")
 
-        output_dir = get_run_output_directory(OUTPUT_ROOT_DIR, datetime.now(TZ_BEIJING))
+        output_dir = f"historical_data_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
         os.makedirs(output_dir, exist_ok=True)
-        start_date_str, end_date_str = configure_price_requests(
-            ig_service, session, start_date, end_date, output_dir)
         output_dir_abs = os.path.abspath(output_dir)
         print(f"📁 Output Directory (Step1 outputs): {output_dir_abs}")
 
@@ -450,7 +437,6 @@ def get_multiple_historical_prices_full(
 
         if save_combined and combined_data:
             df_combined_all = pd.concat(combined_data, ignore_index=False).sort_index()
-            save_fetch_audit(output_dir, df_combined_all)
 
             combined_csv = os.path.join(output_dir, f"All_Products_Full_1h_30min_{datetime.now().strftime('%Y%m%d')}.csv")
             df_combined_all.to_csv(combined_csv, encoding="utf-8")
@@ -674,16 +660,6 @@ def parse_timestamp_label(label: str) -> datetime:
     return date_obj.replace(hour=hour, minute=minute, second=0, microsecond=0)
 
 
-def get_scalar_close(df, ts) -> float:
-    resolution = "30Min" if ts.hour == 18 and ts.minute in (0, 30) else "1h"
-    rows = df.loc[(df.index == ts) & (df["Resolution"] == resolution)]
-    values = pd.to_numeric(rows["Close"], errors="coerce").replace(
-        [float("inf"), -float("inf")], float("nan")).dropna()
-    if values.empty:
-        raise KeyError("Missing valid {} price at {}".format(resolution, ts))
-    return float(values.iloc[-1])
-
-
 def fill_template_with_close_data(source_file: str, template_file: str, output_file: str):
     """将筛选后的Close数据写入模板"""
     print("======================================")
@@ -701,8 +677,7 @@ def fill_template_with_close_data(source_file: str, template_file: str, output_f
     # 读取源数据
     print("📥 正在读取源数据工作簿……")
     product_data = {}
-    with pd.ExcelFile(source_file) as source_book:
-        source_sheets = source_book.sheet_names
+    source_sheets = pd.ExcelFile(source_file).sheet_names
     print(f"🔍 源文件包含工作表：{source_sheets}")
 
     for header_name, sheet_name in PRODUCT_SHEET_MAP.items():
@@ -772,26 +747,39 @@ def fill_template_with_close_data(source_file: str, template_file: str, output_f
             for col, product_header in col_to_product.items():
                 df = product_data.get(product_header)
                 if df is None:
-                    ws.cell(row=row, column=col).value = None
-                    logger.warning("Missing source product %s at %s; cell cleared", product_header, ts)
                     continue
 
-                source_ts = ts
-                if ts.hour == 18 and ts.minute in (0, 30):
-                    source_ts = ts.replace(minute=30 if ts.minute == 0 else 0)
-                try:
-                    close_value = get_scalar_close(df, source_ts)
-                except (KeyError, ValueError) as exc:
-                    ws.cell(row=row, column=col).value = None
-                    logger.warning("Missing %s source %s for template %s: %s; cell cleared",
-                                   product_header, source_ts, ts, exc)
-                    continue
-                ws.cell(row=row, column=col).value = close_value
-                print(f"    写入 {sheet_name}!{ws.cell(row=row, column=col).coordinate} "
-                      f"<- {product_header} {ts} source={source_ts} Close={close_value}")
+                if ts in df.index:
+                    close_value = df.loc[ts, "Close"]
+                    if hasattr(close_value, "iloc"):
+                        close_value = close_value.iloc[0]
+                    close_value = float(close_value)
+
+                    # 18:30用18:00数据
+                    if ts.hour == 18 and ts.minute == 30:
+                        ts_1800 = ts.replace(minute=0)
+                        if ts_1800 in df.index:
+                            close_value = df.loc[ts_1800, "Close"]
+                            print(f"    调整：18:30 数据使用 18:00 的 Close 值：{close_value}")
+
+                    # 18:00用18:30数据
+                    if ts.hour == 18 and ts.minute == 0:
+                        ts_1830 = ts.replace(minute=30)
+                        if ts_1830 in df.index:
+                            close_value = df.loc[ts_1830, "Close"]
+                            print(f"    调整：18:00 数据使用 18:30 的 Close 值：{close_value}")
+
+                    ws.cell(row=row, column=col).value = close_value
+                    print(
+                        f"    写入 {sheet_name}!{ws.cell(row=row, column=col).coordinate} "
+                        f"<- {product_header} {ts} Close={close_value}"
+                    )
+
+                else:
+                    # 【修改 2】：去掉了 20 时用 19 时代替的 copy 逻辑
+                    print(f"    ⚠ {product_header} 缺少 {ts} 的数据，不写入。")
 
     wb.save(output_file)
-    wb.close()
     print(f"\n🎉 Step 4 完成：已保存为 -> {output_file}\n")
     return output_file
 
@@ -850,26 +838,26 @@ def main():
     print("\n" + "=" * 70)
     print("🚀 一键跑完主程序启动")
     print("=" * 70)
-    os.makedirs(OUTPUT_ROOT_DIR, exist_ok=True)
+
     # Step 1: 抓取全量数据
     epic_list = [
         "IX.D.SPTRD.IFMM.IP",
-        "IX.D.HANGSENG.IFU.IP",
-        "IX.D.NIKKEI.IFM.IP",
-        "CS.D.USDJPY.CFD.IP",
-        "CS.D.USDSGD.CFD.IP",
-        "IX.D.FTSE.IFMM.IP",
-        "CS.D.GBPUSD.CFD.IP",
-        "IX.D.CAC.IFMM.IP",
-        "CS.D.EURUSD.CFD.IP",
-        "CS.D.USDINR.MINI.IP",
-        "IX.D.DAX.IFMS.IP",
-        "CS.D.USDCNH.CFD.IP",
-        "CS.D.USDTWD.MINI.IP",
-        "IX.D.ASX.IFMM.IP",
-        "CS.D.AUDUSD.CFD.IP",
-        "CS.D.USDKRW.MINI.IP",
-        "CS.D.USDMXN.CFD.IP",
+        # "IX.D.HANGSENG.IFU.IP",
+        # "IX.D.NIKKEI.IFM.IP",
+        # "CS.D.USDJPY.CFD.IP",
+        # "CS.D.USDSGD.CFD.IP",
+        # "IX.D.FTSE.IFMM.IP",
+        # "CS.D.GBPUSD.CFD.IP",
+        # "IX.D.CAC.IFMM.IP",
+        # "CS.D.EURUSD.CFD.IP",
+        # "CS.D.USDINR.MINI.IP",
+        # "IX.D.DAX.IFMS.IP",
+        # "CS.D.USDCNH.CFD.IP",
+        # "CS.D.USDTWD.MINI.IP",
+        # "IX.D.ASX.IFMM.IP",
+        # "CS.D.AUDUSD.CFD.IP",
+        # "CS.D.USDKRW.MINI.IP",
+        # "CS.D.USDMXN.CFD.IP",
     ]
 
     # 【修改 3】：新增周一周五的数据连接（伦敦时判断），不再写死 days = 2
@@ -879,23 +867,14 @@ def main():
     else:
         days = 2
 
-    run_now_beijing = datetime.now(TZ_BEIJING)
-    previous_run = find_previous_complete_run(OUTPUT_ROOT_DIR, RUN_DATE, run_now_beijing)
-    if previous_run is None:
-        all_data, output_dir_abs, full_excel_abs = get_multiple_historical_prices_full(
-            epic_list=epic_list,
-            start_date=None,
-            end_date=None,
-            days=days,
-            save_individual=True,
-            save_combined=True,
-        )
-    else:
-        all_data, output_dir_abs, full_excel_abs = get_incremental_historical_prices(
-            job=sys.modules[__name__],
-            epic_list=epic_list,
-            previous_run=previous_run,
-        )
+    all_data, output_dir_abs, full_excel_abs = get_multiple_historical_prices_full(
+        epic_list=epic_list,
+        start_date=None,
+        end_date=None,
+        days=days,  # 将动态判断的天数传入
+        save_individual=True,
+        save_combined=True,
+    )
 
     if not full_excel_abs:
         raise RuntimeError("❌ Step1 未生成合并Excel，无法继续。")
@@ -904,14 +883,7 @@ def main():
     print(f"📄 全量合并Excel : {full_excel_abs}\n")
 
     # Step 2: 更新模板日期
-    UPDATED_TEMPLATE_FILE = os.path.join(output_dir_abs, UPDATED_TEMPLATE_FILE_NAME)
-    FILLED_OUTPUT_FILE = os.path.join(output_dir_abs, FILLED_OUTPUT_FILE_NAME)
-
-    prepare_updated_template(
-        job=sys.modules[__name__],
-        previous_run=previous_run,
-        output_file=UPDATED_TEMPLATE_FILE,
-    )
+    update_template_dates_uk(TEMPLATE_FILE, UPDATED_TEMPLATE_FILE)
 
     # Step 3: 筛选数据
     filtered_excel_abs = os.path.join(output_dir_abs, FILTERED_DATA_EXCEL_NAME)
@@ -940,8 +912,7 @@ def main():
             email_server=gmail_config.email_server,
             email_port=gmail_config.email_port,
         )
-    else:
-        print("ℹ️ Step5 已跳过（SEND_EMAIL = False）\n")
+    else:        print("ℹ️ Step5 已跳过（SEND_EMAIL = False）\n")
 
     # 输出完成信息
     print("=" * 70)

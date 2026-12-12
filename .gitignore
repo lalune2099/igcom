@@ -5,6 +5,8 @@ __pycache__/
 .pytest_cache/
 apikey.txt
 outputs/
+*.sqlite3
+*.sqlite3-*
 historical_data_*/
 IG变化率_模版更新_*.xlsx
 IG变化率_[0-9]*.xlsx

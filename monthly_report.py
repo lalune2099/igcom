@@ -52,7 +52,7 @@ def collect_daily_workbooks(output_root_dir: str) -> List[Path]:
 
     candidates = []
     for path in root.rglob("IG变化率_*.xlsx"):
-        if DAILY_FILE_RE.match(path.name):
+        if DAILY_FILE_RE.match(path.name) and not path.parent.name.startswith(".pending-"):
             candidates.append(path)
 
     return sorted(set(candidates), key=source_sort_key)

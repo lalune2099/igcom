@@ -1,17 +1,11 @@
 # -*- coding: utf-8 -*-
-"""Incremental helpers for the scheduled IG daily runs.
-
-The first run of a Beijing calendar day keeps the existing full-fetch flow.
-Later runs reuse the latest complete run, fetch a short overlapping window,
-and write the same complete output files expected by downstream scripts.
-"""
+"""Legacy validation helpers, archive export and daily merge audits."""
 
 import json
 import logging
 import math
 import os
 import re
-import shutil
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -225,7 +219,7 @@ def _merge_historical_frames(previous_df: pd.DataFrame, incremental_df: pd.DataF
     return flattened.set_index(index_name).sort_index()
 
 
-def _write_complete_historical_outputs(job, merged_df: pd.DataFrame, output_dir: str):
+def write_complete_historical_outputs(job, merged_df: pd.DataFrame, output_dir: str):
     run_date = job.RUN_DATE
     all_data = {}
 
@@ -259,99 +253,3 @@ def _write_complete_historical_outputs(job, merged_df: pd.DataFrame, output_dir:
             frame.to_excel(writer, sheet_name=sheet_name, index=True)
 
     return all_data, os.path.abspath(output_dir), os.path.abspath(combined_excel)
-
-
-def get_incremental_historical_prices(job, epic_list, previous_run: PreviousRun):
-    """Fetch a short overlap and merge it into the previous complete raw workbook."""
-    retryer = job.Retrying(
-        wait=job.wait_exponential(),
-        retry=job.retry_if_exception_type(job.ApiExceededException),
-    )
-    ig_service = job.IGService(
-        job.IGConfig.username,
-        job.IGConfig.password,
-        job.IGConfig.api_key,
-        job.IGConfig.acc_type,
-        retryer=retryer,
-        use_rate_limiter=True,
-    )
-
-    end_date = job.datetime.now(job.TZ_BEIJING)
-    start_date = end_date - timedelta(hours=INCREMENTAL_LOOKBACK_HOURS)
-    output_dir = None
-
-    print("=" * 70)
-    print("Incremental run: reuse previous complete output")
-    print("Previous run : {}".format(previous_run.directory))
-    print("Fetch window : {} to {} (Beijing)".format(start_date.isoformat(), end_date.isoformat()))
-    print("=" * 70)
-
-    try:
-        session = ig_service.create_session()
-        output_dir = get_run_output_directory(job.OUTPUT_ROOT_DIR, end_date)
-        os.makedirs(output_dir, exist_ok=True)
-        start_date_str, end_date_str = configure_price_requests(
-            ig_service, session, start_date, end_date, output_dir)
-
-        incremental_frames = []
-        for index, epic in enumerate(epic_list, 1):
-            product_name = job.EPIC_TO_NAME.get(epic, epic)
-            print("Incremental {}/{}: {}".format(index, len(epic_list), product_name))
-
-            resolution_frames = []
-            for resolution in ("1h", "30Min"):
-                frame = job.fetch_data_by_resolution(
-                    ig_service,
-                    epic,
-                    resolution,
-                    start_date_str,
-                    end_date_str,
-                )
-                if not frame.empty:
-                    resolution_frames.append(frame)
-
-            if not resolution_frames:
-                continue
-
-            product_frame = pd.concat(resolution_frames).sort_index()
-            product_frame["Product Name"] = product_name
-            product_frame["Epic"] = epic
-            incremental_frames.append(product_frame)
-
-        previous_df = pd.read_excel(
-            previous_run.combined_excel,
-            sheet_name="All_Full_Data",
-            index_col="DateTime (London)",
-            parse_dates=["DateTime (London)"],
-        )
-        if incremental_frames:
-            incremental_df = pd.concat(incremental_frames, ignore_index=False).sort_index()
-        else:
-            incremental_df = pd.DataFrame()
-
-        save_fetch_audit(output_dir, incremental_df, previous_df, start_date, end_date)
-        if incremental_df.empty:
-            raise RuntimeError("No valid new prices fetched; refusing to generate or email an old-only report")
-        merged_df = _merge_historical_frames(previous_df, incremental_df)
-        if merged_df.empty:
-            raise RuntimeError("Incremental merge produced no historical data")
-
-        return _write_complete_historical_outputs(job, merged_df, output_dir)
-    finally:
-        try:
-            ig_service.logout()
-        except Exception:
-            pass
-        print("Session Closed")
-
-
-def prepare_updated_template(job, previous_run: Optional[PreviousRun], output_file: str):
-    """Carry the prior filled workbook forward, or use the original template fallback."""
-    if previous_run is None:
-        return job.update_template_dates_uk(job.TEMPLATE_FILE, output_file)
-
-    Path(output_file).parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(str(previous_run.final_workbook), output_file)
-    print("Cumulative template copied from: {}".format(previous_run.final_workbook))
-    return output_file
-

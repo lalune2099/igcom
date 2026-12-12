@@ -5,6 +5,7 @@ import argparse
 import os
 from pathlib import Path
 from typing import Optional, Tuple
+from ig_store import database, now, recorded_send
 
 from detailed_monthly_report import (
     DEFAULT_TEMPLATE_FILE,
@@ -53,7 +54,7 @@ def build_and_send_combined_monthly_reports(
         from config import get_gmail_config
 
         gmail_config = get_gmail_config()
-        sent = send_gmail_with_attachments(
+        message = dict(
             send_usr=gmail_config.send_usr,
             send_pwd=gmail_config.send_pwd,
             receive_usr_list=gmail_config.receive_usr_list,
@@ -67,8 +68,8 @@ def build_and_send_combined_monthly_reports(
             email_server=gmail_config.email_server,
             email_port=gmail_config.email_port,
         )
-        if not sent:
-            raise RuntimeError("Both reports were generated, but email sending failed")
+        with database(output_root_dir) as db:
+            recorded_send(db, "combined", now(), send_gmail_with_attachments, **message)
 
     return formula_file, detailed_file
 

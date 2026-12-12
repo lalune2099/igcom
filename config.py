@@ -1,4 +1,5 @@
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional
@@ -38,6 +39,12 @@ def _load_dotenv_file(path: Path) -> None:
 
 
 def _load_dotenv_files() -> None:
+    if os.getenv("IG_ENV_FILE"):
+        path = Path(os.environ["IG_ENV_FILE"]).expanduser()
+        if not path.is_file():
+            raise RuntimeError("IG_ENV_FILE is not a file")
+        _load_dotenv_file(path)
+        return
     here = Path(__file__).resolve().parent
     candidates = [
         here / ".env",
@@ -72,6 +79,10 @@ def _split_recipients(value: str) -> List[str]:
 def get_ig_account(default_profile: Optional[str] = None) -> IGAccount:
     _load_dotenv_files()
     profile = os.getenv("IG_PROFILE", default_profile or "ACCOUNT1").upper()
+    return _read_account(profile)
+
+
+def _read_account(profile: str) -> IGAccount:
     prefix = f"IG_{profile}_"
 
     return IGAccount(
@@ -80,6 +91,37 @@ def get_ig_account(default_profile: Optional[str] = None) -> IGAccount:
         api_key=_required_env(prefix + "API_KEY"),
         acc_type=os.getenv(prefix + "ACC_TYPE", "LIVE"),
     )
+
+
+def scheduled_accounts():
+    """An explicit single-profile override never silently expands into a pool."""
+    _load_dotenv_files()
+    override = os.getenv("IG_PROFILE", "").strip()
+    configured = os.getenv("IG_PROFILES", "").strip()
+    if override:
+        profiles = [override]
+    elif configured:
+        profiles = configured.split(",")
+    else:
+        profiles = sorted(
+            (key[3:-9] for key in os.environ
+             if re.fullmatch(r"IG_ACCOUNT\d+_USERNAME", key) and os.environ[key]),
+            key=lambda name: int(name[7:]))
+    accounts = {}
+    seen = set()
+    for name in profiles:
+        name = name.strip().upper()
+        if not re.fullmatch(r"ACCOUNT\d+", name):
+            raise ValueError("Invalid IG profile name")
+        account = _read_account(name)
+        if account.acc_type.upper() != "LIVE":
+            raise ValueError("Scheduled CFD account must be LIVE: " + name)
+        if account.username.casefold() not in seen:
+            accounts[name] = account
+            seen.add(account.username.casefold())
+    if not accounts:
+        raise RuntimeError("No scheduled IG profiles configured")
+    return accounts
 
 
 def get_gmail_config() -> GmailConfig:
